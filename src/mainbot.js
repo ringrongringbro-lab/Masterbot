@@ -1,5 +1,5 @@
 import { api, esc, looksLikeBotToken } from "./telegram.js";
-import { OWNERS, getBotToken, getWebhookSecret, MAX_CLONES_PER_USER, CLONE_COMMANDS } from "./config.js";
+import { OWNERS, getBotToken, getWebhookSecret, MAX_CLONES_PER_USER, CLONE_COMMANDS, getLinkSecretKey } from "./config.js";
 import * as kv from "./kv.js";
 
 const isOwner = (uid) => OWNERS.includes(Number(uid));
@@ -70,7 +70,7 @@ async function cmdStart(msg, tg) {
   let text =
     `👋 Namaste ${esc(msg.from.first_name)}!\n\nApna Bot Token @BotFather se bhejein — hum aapka khud ka File Store Bot bana denge.\n\n` +
     `━━━━━━━━━━━━━━\n👋 Hello ${esc(msg.from.first_name)}!\n\nSend your Bot Token from @BotFather — we'll set up your own File Store Bot.`;
-  if (isOwner(msg.from.id)) text += `\n\n👑 Owner: /list /pending /broadcast`;
+  if (isOwner(msg.from.id)) text += `\n\n👑 Owner: /list /pending /link_secret_key`;
   return tg.send(msg.chat.id, text);
 }
 
@@ -93,14 +93,6 @@ async function cmdPending(msg, tg) {
   }
 }
 
-async function cmdBroadcast(msg, tg) {
-  if (!isOwner(msg.from.id)) return;
-  if (!msg.reply_to_message) return tg.send(msg.chat.id, "❌ Reply to a message with /broadcast to send it to all users.");
-  const uids = await kv.listUsers("main");
-  if (!uids.length) return tg.send(msg.chat.id, "No users recorded yet.");
-  await kv.enqueueBroadcast("main", msg.chat.id, msg.reply_to_message.message_id, uids);
-  return tg.send(msg.chat.id, `📢 Broadcast queued for ${uids.length} users. Sending gradually in the background.`);
-}
 
 // ---------- Token submission -> new clone request ----------
 
@@ -184,9 +176,15 @@ export async function handleMainBot(update, origin) {
   if (msg.text && msg.text.startsWith("/")) {
     const cmd = msg.text.split(/[\s@]/)[0].slice(1).toLowerCase();
     if (cmd === "start") return cmdStart(msg, tg);
+    // Sirf OWNERS (config.js) aur sirf private chat me
+    if (cmd === "link_secret_key") {
+      if (!isOwner(msg.from.id) || msg.chat.id !== msg.from.id) return;
+      await tg.deleteMessage(msg.chat.id, msg.message_id);
+      const key = getLinkSecretKey();
+      return tg.send(msg.chat.id, key ? `🔑 LINK_SECRET_KEY:\n<code>${esc(key)}</code>\n\nKisi ko mat dena. Copy karke ye message delete kar do.` : "❌ LINK_SECRET_KEY set nahi hai.", { protect_content: false });
+    }
     if (cmd === "list") return cmdList(msg, tg);
     if (cmd === "pending") return cmdPending(msg, tg);
-    if (cmd === "broadcast") return cmdBroadcast(msg, tg);
     return;
   }
 
