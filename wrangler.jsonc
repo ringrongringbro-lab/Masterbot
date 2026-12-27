@@ -3,12 +3,12 @@
   "name": "file-store-bot",
   "main": "src/index.js",
   "compatibility_date": "2026-09-17",
-  
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "bot_db",
       "database_id": "bccc74dc-65a8-4ada-a79b-ecc00f49008d"
     }
-  ]
+  ],
+  "triggers": { "crons": [] }
 }
