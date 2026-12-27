@@ -1,9 +1,23 @@
 import { setEnv } from "./runtime.js";
+import { tgCall } from "./telegram.js";
+import { listClones } from "./kv.js";
 import { getBotToken, getWebhookSecret } from "./config.js";
 import { handleMainBot } from "./mainbot.js";
 import { handleCloneBot } from "./storebot.js";
-import { runCleanupJob } from "./cron.js";
 import { handleVerifyPage, handleVerifyApi } from "./verify.js";
+
+async function resetWebhooks(origin) {
+  const secret = getWebhookSecret();
+  const set = async (token, path) => {
+    const r = await tgCall(token, "setWebhook", { url: origin + path, secret_token: secret });
+    return `${path}: ${r.ok ? "OK" : r.description}`;
+  };
+  const out = [await set(getBotToken(), "/tg/main")];
+  for (const c of await listClones()) {
+    if (c.status === "approved") out.push(await set(c.bot_token, `/tg/clone/${c.bot_id}`));
+  }
+  return out.join("\n");
+}
 
 const HOME_PAGE = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>File Store Bot</title></head>
  <body style="background:#121212;color:#fff;text-align:center;padding:50px;font-family:sans-serif">
@@ -22,6 +36,12 @@ export default {
     // Hold-button verification page (shortener bypass protection)
     if (url.pathname === "/verify" && request.method === "GET") return handleVerifyPage(request);
     if (url.pathname === "/verify/api" && request.method === "POST") return handleVerifyApi(request);
+
+    // Secret badalne par: /setup?token=MAIN_BOT_TOKEN kholo, saare webhook dobara set ho jayenge
+    if (url.pathname === "/setup" && request.method === "GET") {
+      if (!getBotToken() || url.searchParams.get("token") !== getBotToken()) return new Response("Unauthorized", { status: 401 });
+      return new Response(await resetWebhooks(url.origin), { headers: { "Content-Type": "text/plain" } });
+    }
 
     if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405 });
     if (!getBotToken()) return new Response("BOT_TOKEN not set", { status: 500 });
@@ -58,12 +78,5 @@ export default {
     ctx.waitUntil(work);
 
     return new Response(JSON.stringify({ ok: true }), { headers: { "Content-Type": "application/json" } });
-  },
-
-  // Registered via the `triggers.crons` entry in wrangler.jsonc â€” runs every
-  // minute, same cadence as the original Deno.cron("cleanup", "* * * * *", ...).
-  async scheduled(controller, env, ctx) {
-    setEnv(env);
-    ctx.waitUntil(runCleanupJob());
   },
 };
