@@ -18,6 +18,7 @@ export async function tgCall(token, method, payload) {
 // Returns a small helper object bound to one bot token, so call-sites stay short.
 export function api(token) {
   return {
+    token,
     send: (chatId, text, extra = {}) => tgCall(token, "sendMessage", { chat_id: chatId, text, parse_mode: "HTML", ...extra }),
     edit: (chatId, messageId, text, extra = {}) => tgCall(token, "editMessageText", { chat_id: chatId, message_id: messageId, text, parse_mode: "HTML", ...extra }),
     answerCb: (id, text, alert = false) => tgCall(token, "answerCallbackQuery", { callback_query_id: id, text, show_alert: alert }),
