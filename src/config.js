@@ -67,5 +67,4 @@ export const CLONE_COMMANDS = [
   { command: "addshort", description: "Shortener account add karein" },
   { command: "deleteaccount", description: "Shortener account hatayein" },
   { command: "shorttime", description: "Shortener validity time set karein" },
-  { command: "broadcast", description: "Sabhi users ko message bhejein" },
 ];
