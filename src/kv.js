@@ -44,8 +44,8 @@ async function listKeys(prefix, limit = null, maxPages = 5) {
     try {
         const db = getDB();
         const now = Math.floor(Date.now() / 1000);
-        let query = "SELECT key FROM kv_store WHERE key LIKE ? AND (expires_at IS NULL OR expires_at > ?)";
-        const binds = [prefix + "%", now];
+        let query = "SELECT key FROM kv_store WHERE key >= ? AND key < ? AND (expires_at IS NULL OR expires_at > ?)";
+        const binds = [prefix, prefix + "\uffff", now];
         if (limit) {
             query += " LIMIT ?";
             binds.push(limit);
@@ -61,8 +61,8 @@ async function listValues(prefix, limit = null) {
     try {
         const db = getDB();
         const now = Math.floor(Date.now() / 1000);
-        let query = "SELECT value FROM kv_store WHERE key LIKE ? AND (expires_at IS NULL OR expires_at > ?)";
-        const binds = [prefix + "%", now];
+        let query = "SELECT value FROM kv_store WHERE key >= ? AND key < ? AND (expires_at IS NULL OR expires_at > ?)";
+        const binds = [prefix, prefix + "\uffff", now];
         if (limit) {
             query += " LIMIT ?";
             binds.push(limit);
@@ -112,8 +112,8 @@ export async function removeStorageChannel(botId, channelId) {
   await kvDelete(k("storage", botId, String(channelId)));
 }
 
-export async function addForcesubChannel(botId, channelId, title, chatType) {
-  await kvPut(k("forcesub", botId, String(channelId)), { channel_id: channelId, title, chat_type: chatType, added_at: Date.now() });
+export async function addForcesubChannel(botId, channelId, title, chatType, extra = {}) {
+  await kvPut(k("forcesub", botId, String(channelId)), { channel_id: channelId, title, chat_type: chatType, ...extra, added_at: Date.now() });
 }
 
 export async function listForcesubChannels(botId) {
@@ -262,4 +262,11 @@ export async function saveBridge(ownerChatId, ownerMsgId, requesterUid) {
 
 export async function findBridge(ownerChatId, ownerMsgId) {
   return await kvGet(k("bridge", String(ownerChatId), String(ownerMsgId)));
+}
+
+export async function saveJoinRequest(botId, chatId, userId) {
+  await kvPut(k("joinreq", botId, String(chatId), String(userId)), { at: Date.now() });
+}
+export async function hasJoinRequest(botId, chatId, userId) {
+  return !!(await kvGet(k("joinreq", botId, String(chatId), String(userId))));
 }
