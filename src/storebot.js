@@ -84,12 +84,19 @@ async function getShortUrlAny(accounts, destUrl) {
 async function buildJoinKeyboard(tg, missing, botUsername, startParam) {
   const buttons = [];
   for (const fs of missing) {
-    let link = null;
-    if (String(fs.channel_id).startsWith("@")) {
+    let link = fs.request ? fs.invite_link : null;
+    if (link) {
+      // request wala link pehle se bana hua hai
+    } else if (String(fs.channel_id).startsWith("@")) {
       link = `https://t.me/${String(fs.channel_id).replace("@", "")}`;
     } else {
-      const inv = await tg.exportInviteLink(fs.channel_id);
-      link = inv.ok ? inv.result : null;
+      // Pehle se bana link use karo, export har baar purana link revoke kar deta hai
+      const chat = await tgCall(tg.token, "getChat", { chat_id: fs.channel_id });
+      link = chat.ok ? chat.result.invite_link : null;
+      if (!link) {
+        const inv = await tg.exportInviteLink(fs.channel_id);
+        link = inv.ok ? inv.result : null;
+      }
     }
     if (link) buttons.push([{ text: `📢 Join ${fs.title}`, url: link }]);
   }
@@ -131,7 +138,6 @@ async function cmdStart(msg, tg, botData, param, origin) {
         return tg.send(msg.chat.id, "❌ Verification bahut jaldi hui — shortener properly solve karein. Original link se dobara try karein.\n\n━━━━━━━━━━━━━━\n❌ Verified too fast — please solve the shortener properly and try the original link again.");
       }
     }
-    await kv.deletePassToken(tokenId);
     payload = passData.payload;
     fromPass = true;
   }
@@ -153,12 +159,17 @@ async function cmdStart(msg, tg, botData, param, origin) {
   const missing = [];
   for (const fs of forcesubList) {
     const member = await tg.getChatMember(fs.channel_id, msg.from.id);
-    if (member.ok && ["left", "kicked"].includes(member.result.status)) missing.push(fs);
+    if (!member.ok || !["left", "kicked"].includes(member.result.status)) continue;
+    if (fs.request && member.result.status === "left" && (await kv.hasJoinRequest(botData.bot_id, fs.channel_id, msg.from.id))) continue;
+    missing.push(fs);
   }
   if (missing.length) {
-    const kb = await buildJoinKeyboard(tg, missing, botData.bot_username, payload);
+    const kb = await buildJoinKeyboard(tg, missing, botData.bot_username, param);
     return tg.send(msg.chat.id, "⚠️ Files access karne ke liye pehle ye join karein:\n\n━━━━━━━━━━━━━━\n⚠️ You must join these first to access the files:", { reply_markup: kb });
   }
+
+  // Token tabhi use hua maana jaye jab force-sub pass ho jaye
+  if (fromPass) await kv.deletePassToken(param.slice(5));
 
   // Shortener check
   const settings = await kv.getSettings(botData.bot_id);
@@ -192,7 +203,7 @@ async function cmdStart(msg, tg, botData, param, origin) {
 
   // Deliver
   const minutes = settings.autodelete_minutes ?? DEFAULT_AUTODELETE_MIN;
-  const protect = !!settings.protect_content;
+  const protect = true; // files forward/save nahi ho sakti
   const start = Math.min(link.first_id, link.last_id);
   const rawEnd = Math.max(link.first_id, link.last_id);
   const end = Math.min(rawEnd, start + MAX_BATCH_PER_REQUEST - 1);
@@ -251,6 +262,10 @@ async function deliverSpecial(msg, tg, botData, sp) {
 
 // chat_join_request: approve only the user the link was made for, then kill the link.
 async function handleJoinRequest(req, tg, botData) {
+  const fsList = await kv.listForcesubChannels(botData.bot_id);
+  if (fsList.some((f) => f.request && String(f.channel_id) === String(req.chat.id))) {
+    await kv.saveJoinRequest(botData.bot_id, req.chat.id, req.from.id);
+  }
   const m = /^u(\d+)$/.exec(req.invite_link?.name || "");
   if (!m) return; // not one of our links, leave it alone
   const creator = req.invite_link?.creator?.id;
@@ -379,6 +394,44 @@ async function cmdRemoveForcesub(msg, tg, botData, args) {
   return tg.send(msg.chat.id, "✅ Removed.");
 }
 
+async function cmdRequestSub(msg, tg, botData, args) {
+  if (!args[0]) return tg.send(msg.chat.id, "Usage: /requestsub <channel_id>");
+  const chatRes = await tgCall(botData.bot_token, "getChat", { chat_id: Number(args[0]) });
+  if (!chatRes.ok) return tg.send(msg.chat.id, `❌ Channel nahi mila: ${esc(chatRes.description || "")}`);
+  const inv = await tgCall(botData.bot_token, "createChatInviteLink", { chat_id: chatRes.result.id, name: "requestsub", creates_join_request: true });
+  if (!inv.ok) return tg.send(msg.chat.id, `❌ Link nahi bana. Bot ko Invite Users permission do.\n${esc(inv.description || "")}`);
+  await kv.addForcesubChannel(botData.bot_id, chatRes.result.id, chatRes.result.title, "channel", { request: true, invite_link: inv.result.invite_link });
+  return tg.send(msg.chat.id, `✅ Request-to-Join Force-Sub Added: ${esc(chatRes.result.title)}`);
+}
+
+// Storage channel me message par reply karke /first aur /last
+async function handleChannelPost(post, tg, botData) {
+  const cmd = (post.text || "").trim().split(/[\s@]/)[0].toLowerCase();
+  if (cmd !== "/first" && cmd !== "/last") return;
+  const chatId = post.chat.id;
+  const storage = await kv.listStorageChannels(botData.bot_id);
+  if (!storage.some((c) => String(c.channel_id) === String(chatId))) return;
+  const target = post.reply_to_message?.message_id;
+  const key = `ch${chatId}`;
+  await tg.deleteMessage(chatId, post.message_id);
+  if (!target) return tg.send(botData.owner_id, `❌ ${cmd} ko kisi message par reply karke bhejo.`);
+  if (cmd === "/first") {
+    await kv.setState(botData.bot_id, key, { firstId: target });
+    return tg.send(botData.owner_id, "✅ First saved. Ab aakhri message par /last reply karo.");
+  }
+  const state = await kv.getState(botData.bot_id, key);
+  if (!state) return tg.send(botData.owner_id, "❌ Pehle /first reply karo (30 minute ke andar).");
+  const lo = Math.min(state.firstId, target);
+  const hi = Math.max(state.firstId, target);
+  const links = [];
+  for (let start = lo; start <= hi; start += MAX_BATCH_PER_REQUEST) {
+    const count = Math.min(MAX_BATCH_PER_REQUEST, hi - start + 1);
+    links.push(`https://t.me/${botData.bot_username}?start=${await packLink(botData.owner_id, chatId, start, count)}`);
+  }
+  await kv.clearState(botData.bot_id, key);
+  return tg.send(botData.owner_id, `✅ Batch (${hi - lo + 1} messages):\n${links.join("\n")}`);
+}
+
 // ---------- Admin: link generation ----------
 
 async function cmdGetlink(msg, tg, botData) {
@@ -477,13 +530,6 @@ async function cmdShortTime(msg, tg) {
   return tg.send(msg.chat.id, "Shortener validity duration chunein:\n\n♾ <b>Anytime</b> = har link click par shortener aayega.", { reply_markup: { inline_keyboard: buttons } });
 }
 
-async function cmdBroadcast(msg, tg, botData) {
-  if (!msg.reply_to_message) return tg.send(msg.chat.id, "❌ Reply to a message with /broadcast.");
-  const uids = await kv.listUsers(botData.bot_id);
-  if (!uids.length) return tg.send(msg.chat.id, "No users recorded yet.");
-  await kv.enqueueBroadcast(botData.bot_id, msg.chat.id, msg.reply_to_message.message_id, uids);
-  return tg.send(msg.chat.id, `📢 Queued for ${uids.length} users.`);
-}
 
 async function cmdHelp(msg, tg) {
   return tg.send(
@@ -491,11 +537,12 @@ async function cmdHelp(msg, tg) {
     `🛠 <b>Admin Commands:</b>\n\n` +
       `/addstorage /mystorage /removestorage &lt;id&gt;\n` +
       `/addforcesub /myforcesub /removeforcesub &lt;id&gt;\n` +
+      `/requestsub &lt;id&gt; (request-to-join channel)\n` +
+      `/first /last (storage channel me reply karke)\n` +
       `/getlink /batch\n` +
       `/setautodelete\n` +
       `/enableshort /disableshort /addshort /deleteaccount /shorttime\n` +
       `/spiciallink /spiciallinks /delspecial &lt;id&gt;\n` +
-      `/broadcast (reply to a message)\n` +
       `/cancel`
   );
 }
@@ -575,6 +622,8 @@ async function routeCloneUpdate(update, botData, tg, origin) {
   if (update.callback_query) return handleCallback(update.callback_query, tg, botData);
   if (update.chat_join_request) return handleJoinRequest(update.chat_join_request, tg, botData);
 
+  if (update.channel_post) return handleChannelPost(update.channel_post, tg, botData);
+
   const msg = update.message;
   if (!msg || !msg.from) return;
 
@@ -594,6 +643,7 @@ async function routeCloneUpdate(update, botData, tg, origin) {
     if (cmd === "addstorage") return cmdAddStorage(msg, tg, botData);
     if (cmd === "mystorage") return cmdMyStorage(msg, tg, botData);
     if (cmd === "removestorage") return cmdRemoveStorage(msg, tg, botData, args);
+    if (cmd === "requestsub") return cmdRequestSub(msg, tg, botData, args);
     if (cmd === "addforcesub") return cmdAddForcesub(msg, tg, botData, args);
     if (cmd === "myforcesub") return cmdMyForcesub(msg, tg, botData);
     if (cmd === "removeforcesub") return cmdRemoveForcesub(msg, tg, botData, args);
@@ -608,7 +658,6 @@ async function routeCloneUpdate(update, botData, tg, origin) {
     if (cmd === "spiciallink" || cmd === "speciallink") return cmdSpecialLink(msg, tg, botData);
     if (cmd === "spiciallinks" || cmd === "speciallinks") return cmdSpecialLinks(msg, tg, botData);
     if (cmd === "delspecial") return cmdDelSpecial(msg, tg, botData, args);
-    if (cmd === "broadcast") return cmdBroadcast(msg, tg, botData);
     return;
   }
 
